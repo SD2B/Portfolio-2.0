@@ -63,15 +63,16 @@ export const experiences: ExperienceItem[] = [
 ];
 
 /**
- * Parses date in MM/YYYY format into month index (0-based total months from year 0)
+ * Parses date in MM/YYYY (or standard date string) into a UTC timestamp (ms).
+ * For "Present" / "Current" / "Now", uses today's actual UTC date so elapsed
+ * days in the current month are accurately included.
  */
-function parseDateStringToMonthIndex(dateStr: string): number {
+function parseDateStringToTimestamp(dateStr: string): number {
   const trimmed = dateStr.trim().toLowerCase();
   const now = new Date();
-  
+
   if (!trimmed || trimmed === 'present' || trimmed === 'current' || trimmed === 'now') {
-    // Current month
-    return now.getFullYear() * 12 + now.getMonth();
+    return Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
   }
 
   // Expect MM/YYYY or M/YYYY
@@ -80,31 +81,31 @@ function parseDateStringToMonthIndex(dateStr: string): number {
     const month = parseInt(parts[0], 10) - 1; // 0-indexed
     const year = parseInt(parts[1], 10);
     if (!isNaN(month) && !isNaN(year)) {
-      return year * 12 + month;
+      return Date.UTC(year, month, 1);
     }
   }
 
   // Fallback to Date.parse
   const parsed = new Date(dateStr);
   if (!isNaN(parsed.getTime())) {
-    return parsed.getFullYear() * 12 + parsed.getMonth();
+    return Date.UTC(parsed.getFullYear(), parsed.getMonth(), parsed.getDate());
   }
 
-  return now.getFullYear() * 12 + now.getMonth();
+  return Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
 }
 
 export interface ExperienceStats {
   totalMonths: number;
   yearsNum: number;
-  yearsFormatted: string;      // e.g. "3.2+"
+  yearsFormatted: string;      // e.g. "3.4+"
   wholeYearsFormatted: string; // e.g. "3+"
   yearsText: string;           // e.g. "3+ years"
-  detailedText: string;        // e.g. "3 years 2 months"
+  detailedText: string;        // e.g. "3 years, 4 months"
 }
 
 /**
- * Automatically extracts date information from all experience entries
- * and calculates total years and months.
+ * Automatically extracts date intervals from all experience entries,
+ * merges overlapping periods, and calculates exact years and months.
  */
 export function calculateExperienceStats(items: ExperienceItem[] = experiences): ExperienceStats {
   if (!items || items.length === 0) {
@@ -118,8 +119,7 @@ export function calculateExperienceStats(items: ExperienceItem[] = experiences):
     };
   }
 
-  // Collect unique active month indices across all experience intervals to accurately handle overlaps/continuity
-  const activeMonths = new Set<number>();
+  const intervals: Array<[number, number]> = [];
 
   items.forEach(item => {
     let startStr = item.startDate;
@@ -134,38 +134,39 @@ export function calculateExperienceStats(items: ExperienceItem[] = experiences):
       }
     }
 
-    const startIdx = parseDateStringToMonthIndex(startStr);
-    const endIdx = parseDateStringToMonthIndex(endStr);
+    const startTs = parseDateStringToTimestamp(startStr);
+    const endTs = parseDateStringToTimestamp(endStr);
 
-    const minIdx = Math.min(startIdx, endIdx);
-    const maxIdx = Math.max(startIdx, endIdx);
-
-    // Add each month to the set
-    for (let m = minIdx; m <= maxIdx; m++) {
-      activeMonths.add(m);
-    }
+    intervals.push([Math.min(startTs, endTs), Math.max(startTs, endTs)]);
   });
 
-  // Total active months. If continuous from 07/2023 to current month, activeMonths.size includes both boundary months
-  // For standard duration between points (end - start):
-  const sortedMonths = Array.from(activeMonths).sort((a, b) => a - b);
-  const earliestMonth = sortedMonths[0];
-  const latestMonth = sortedMonths[sortedMonths.length - 1];
-  
-  // Elapsed months between earliest start and latest end
-  const durationMonths = (latestMonth - earliestMonth);
-  // Using activeMonths count or duration: since continuous, durationMonths is exact elapsed time
-  const totalMonths = Math.max(durationMonths, activeMonths.size > 0 ? activeMonths.size - 1 : 0);
+  // Sort and merge overlapping/adjacent intervals so overlaps are never double-counted
+  intervals.sort((a, b) => a[0] - b[0]);
+  const merged: Array<[number, number]> = [];
+  for (const [start, end] of intervals) {
+    if (merged.length === 0 || start > merged[merged.length - 1][1]) {
+      merged.push([start, end]);
+    } else {
+      merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], end);
+    }
+  }
 
-  const exactYears = totalMonths / 12;
-  const roundedOneDecimal = Math.round(exactYears * 10) / 10;
+  const MS_PER_DAY = 1000 * 60 * 60 * 24;
+  const DAYS_PER_YEAR = 365.2425;
+  const DAYS_PER_MONTH = DAYS_PER_YEAR / 12;
+
+  const totalDays = merged.reduce((sum, [start, end]) => sum + (end - start) / MS_PER_DAY, 0);
+  const exactYears = totalDays / DAYS_PER_YEAR;
+  const totalMonths = Math.floor(totalDays / DAYS_PER_MONTH);
+
+  const flooredOneDecimal = Math.floor(exactYears * 10) / 10;
   const wholeYears = Math.floor(exactYears);
   const remainingMonths = totalMonths % 12;
 
-  const yearsFormatted = `${roundedOneDecimal.toFixed(1)}+`;
+  const yearsFormatted = `${flooredOneDecimal.toFixed(1)}+`;
   const wholeYearsFormatted = `${wholeYears}+`;
   const yearsText = `${wholeYears}+ years`;
-  const detailedText = remainingMonths > 0 
+  const detailedText = remainingMonths > 0
     ? `${wholeYears} years, ${remainingMonths} month${remainingMonths > 1 ? 's' : ''}`
     : `${wholeYears} years`;
 
